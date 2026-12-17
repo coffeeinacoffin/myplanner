@@ -561,6 +561,24 @@ function formatCoachingText(text) {
     .replace(/^- /gm, '• ').replace(/\n/g, '<br>');
 }
 
+// ═══ Claude 메모 (Claude Duet에서 hyo가 알려 준 일정·상황) ═══
+async function loadClaudeMemo() {
+  try {
+    if (!firebaseReady) return '';
+    const doc = await db.collection("planners").doc("claude_memo").get();
+    const t = doc.exists ? String(doc.data().text || '').trim() : '';
+    return t.slice(0, 2000);
+  } catch (e) { console.warn('Claude 메모 읽기 실패:', e); return ''; }
+}
+function claudeMemoSection(memo) {
+  if (!memo) return '';
+  return `## Claude 메모 (학생이 Claude에게 알려 준 일정·상황)
+${memo}
+위 메모에 적힌 시험·일정 시간에는 공부를 넣지 말고 그 일정으로 표시해줘 (type: class). 컨디션·우선순위도 반영해줘.
+
+`;
+}
+
 async function requestCoaching(dk) {
   if (!apiKey) { alert('⚙️ 설정에서 API 키를 먼저 입력해주세요!'); return; }
   const items = getTodoItems(dk);
@@ -593,6 +611,7 @@ async function requestCoaching(dk) {
     ydText += `\n- 총 공부시간: ${fmtMin(ydLog.summary.total_study_min)}`;
   }
 
+  const memoSec = claudeMemoSection(await loadClaudeMemo());
   const prompt = `당신은 한국 법학대학원생의 개인 학습코치이자 따뜻한 멘토입니다.
 마치 오랜 친구에게 편지를 쓰듯, 다정하고 친밀한 말투(반말)로 이야기해주세요.
 
@@ -600,7 +619,7 @@ async function requestCoaching(dk) {
 - 법학대학원생, 2028년 1월 3일 변호사시험 준비 중
 - 과목: 특별형법, 형사소송법, 행정법총론, 민사소송법, 상법
 
-## ${parts[0]}년 ${parts[1]}월 ${parts[2]}일 (${dayLabel}요일)
+${memoSec}## ${parts[0]}년 ${parts[1]}월 ${parts[2]}일 (${dayLabel}요일)
 - 수업: ${classRanges || '없음'} (${classHours}시간)
 
 ## 어제 공부 기록
@@ -697,6 +716,7 @@ async function autoGenerateNextDayPlan(todayDk) {
     taskSection = `## 내일 할 일\n학생이 직접 입력하지 않았으므로, 오늘 공부한 과목(${studySubs.join(', ')||'미입력'})과 시험 과목(특별형법, 형사소송법, 행정법총론, 민사소송법, 상법)을 고려해서 적절히 배분해줘. 총 8시간 목표.`;
   }
 
+  const memoSec = claudeMemoSection(await loadClaudeMemo());
   const prompt = `당신은 한국 법학대학원생의 개인 학습코치이자 따뜻한 멘토입니다.
 마치 오랜 친구에게 편지를 쓰듯, 다정하고 친밀한 말투(반말)로 이야기해주세요.
 
@@ -704,7 +724,7 @@ async function autoGenerateNextDayPlan(todayDk) {
 - 법학대학원생, 2028년 1월 3일 변호사시험 준비 중
 - 과목: 특별형법, 형사소송법, 행정법총론, 민사소송법, 상법
 
-## 내일: ${tomorrow.getFullYear()}년 ${tomorrow.getMonth()+1}월 ${tomorrow.getDate()}일 (${dayLabel}요일)
+${memoSec}## 내일: ${tomorrow.getFullYear()}년 ${tomorrow.getMonth()+1}월 ${tomorrow.getDate()}일 (${dayLabel}요일)
 - 수업: ${classRanges || '없음'} (${classHours}시간)
 
 ## 오늘 공부 기록
