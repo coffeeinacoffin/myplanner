@@ -345,7 +345,7 @@ function isClassTime(day, t) { return (getClassSchedule()[day]||[]).some(([s,e])
 function defaultState() {
   return { weeklyNotes:{}, dailyTimeline:{}, dailyTasks:{}, dailyMeals:{},
     dailyExercise:{}, dailyPersonal:{}, dailyTodoItems:{}, dailyCoaching:{},
-    classSchedule:{}, dailyStudyLog:{}, dailyAIPlan:{} };
+    classSchedule:{}, dailyStudyLog:{}, dailyAIPlan:{}, dailyHoliday:{} };
 }
 let state = defaultState();
 let currentView = "record";
@@ -644,7 +644,7 @@ async function requestCoaching(dk) {
   const yd = new Date(+parts[0], +parts[1]-1, +parts[2]-1);
   const ydK = dateKey(yd.getFullYear(), yd.getMonth(), yd.getDate());
   const ydLog = (state.dailyStudyLog||{})[ydK];
-  let ydText = '없음';
+  let ydText = isHoliday(ydK) ? '휴일 (공부 안 한 날)' : '없음';
   if (ydLog?.summary) {
     ydText = ydLog.summary.subjects.filter(s=>s.is_study).map(s=>`- ${s.name}: ${fmtMin(s.total_min)}`).join('\n');
     ydText += `\n- 총 공부시간: ${fmtMin(ydLog.summary.total_study_min)}`;
@@ -714,6 +714,15 @@ ${ydLog?.summary ? '4. 📈 어제 분석' : ''}
   }
 }
 
+// ═══ 휴일 체크 (캡쳐 없이 공부 안 한 날로 기록) ═══
+function isHoliday(dk) { return !!(state.dailyHoliday||{})[dk]; }
+function toggleHoliday(dk, on) {
+  if (!state.dailyHoliday) state.dailyHoliday = {};
+  if (on) state.dailyHoliday[dk] = true; else delete state.dailyHoliday[dk];
+  debouncedSave(); renderRecord();
+  if (on) autoGenerateNextDayPlan(dk);
+}
+
 // ═══ Auto Generate Next Day Plan ═══
 async function autoGenerateNextDayPlan(todayDk) {
   if (!apiKey) return;
@@ -736,7 +745,7 @@ async function autoGenerateNextDayPlan(todayDk) {
 
   // 오늘 공부기록
   const todayLog = (state.dailyStudyLog||{})[todayDk];
-  let todayText = '없음';
+  let todayText = isHoliday(todayDk) ? '휴일 (공부 안 한 날)' : '없음';
   if (todayLog?.summary) {
     todayText = todayLog.summary.subjects.filter(s=>s.is_study).map(s=>`- ${s.name}: ${fmtMin(s.total_min)}`).join('\n');
     todayText += `\n- 총 공부시간: ${fmtMin(todayLog.summary.total_study_min)}`;
@@ -921,6 +930,7 @@ function renderRecord() {
   const dk = dateKey(selectedDate.year, selectedDate.month, selectedDate.day);
   const dayKo = getDayKo(selectedDate.year, selectedDate.month, selectedDate.day);
   const log = (state.dailyStudyLog||{})[dk];
+  const holiday = isHoliday(dk);
   const meals = state.dailyMeals[dk] || {};
   const exercise = state.dailyExercise[dk] || '';
 
@@ -934,6 +944,10 @@ function renderRecord() {
 
     <div class="card">
       <div class="section-title">📸 열품타 공부기록</div>
+      <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#6b5850;margin:0 0 10px;cursor:pointer">
+        <input type="checkbox" ${holiday?'checked':''} onchange="toggleHoliday('${dk}',this.checked)">
+        🌴 휴일 <span style="font-size:10px;color:#b5a89e">(공부 안 한 날 · 캡쳐 없이 내일 계획 만들기)</span>
+      </label>
       <div class="upload-area"
         onclick="document.getElementById('ypt-file-input').click()"
         ondragover="event.preventDefault();this.classList.add('dragging')"
@@ -947,6 +961,9 @@ function renderRecord() {
       </div>
       <div id="ypt-result">`;
 
+  if (holiday && !log?.sessions?.length) {
+    html += `<div style="padding:10px;background:rgba(93,160,120,0.08);border-radius:10px;font-size:11px;color:#4a8a60;text-align:center">🌴 휴일로 기록했어. 캡쳐는 안 올려도 돼.</div>`;
+  }
   if (log?.sessions?.length) {
     const ts = log.summary.total_study_min||0;
     const studySubs = log.summary.subjects.filter(s=>s.is_study);
