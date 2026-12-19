@@ -570,11 +570,50 @@ async function loadClaudeMemo() {
     return t.slice(0, 2000);
   } catch (e) { console.warn('Claude 메모 읽기 실패:', e); return ''; }
 }
-function claudeMemoSection(memo) {
+// 메모에서 그 날짜(M/D)가 들어간 줄과, 그 날짜를 포함하는 기간(M/D~M/D) 줄을 골라.
+function memoLinesForDate(memo, y, m, d) {
+  const target = new Date(y, m-1, d).getTime();
+  const out = [];
+  for (const raw of memo.split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    const toks = [...line.matchAll(/(^|[^\d])(\d{1,2})\/(\d{1,2})(?!\d)/g)]
+      .map(t => [+t[2], +t[3]]).filter(([mm,dd]) => mm>=1 && mm<=12 && dd>=1 && dd<=31);
+    if (!toks.length) continue;
+    let hit = toks.some(([mm,dd]) => mm===m && dd===d);
+    if (!hit && toks.length >= 2 && line.includes('~')) {
+      const [a, b] = toks;
+      for (const sy of [y-1, y]) {
+        const start = new Date(sy, a[0]-1, a[1]).getTime();
+        let end = new Date(sy, b[0]-1, b[1]).getTime();
+        if (end < start) end = new Date(sy+1, b[0]-1, b[1]).getTime();
+        if (target >= start && target <= end) hit = true;
+      }
+    }
+    if (hit) out.push(line.replace(/^[-•]\s*/, ''));
+  }
+  return out;
+}
+function claudeMemoSection(memo, y, m, d) {
   if (!memo) return '';
-  return `## Claude 메모 (학생이 Claude에게 알려 준 일정·상황)
+  const dayLines = memoLinesForDate(memo, y, m, d);
+  const dow = ["일","월","화","수","목","금","토"][new Date(y, m-1, d).getDay()];
+  const dayPart = dayLines.length
+    ? `### ${m}/${d}(${dow})에 해당하는 메모 (이 날 시간표에 반드시 그대로 반영)\n${dayLines.map(l => '- ' + l).join('\n')}\n`
+    : `### ${m}/${d}(${dow}) 날짜가 따로 적힌 메모는 없어. 메모의 ${dow}요일 교시표·주말 규칙과 우선순위를 그대로 따라.\n`;
+  return `## ⚠️ 최우선 규칙: Claude 메모 (학생 본인이 알려 준 일정·우선순위)
+이 메모는 위의 '학생 정보' 과목 목록, '할 일', '총 8시간 목표'보다 우선해. 서로 다르면 무조건 메모를 따라.
+
+${dayPart}
+### 메모 전체
 ${memo}
-위 메모에 적힌 시험·일정 시간에는 공부를 넣지 말고 그 일정으로 표시해줘 (type: class). 컨디션·우선순위도 반영해줘.
+
+### 지켜야 할 규칙
+1. 메모에 적힌 시험·약속은 그 시간에 그 이름 그대로 넣고 type은 "class"로 해. 그 시간과 메모가 비워 두라고 한 시간에는 공부를 넣지 마.
+2. 메모가 "~만", "다른 과목 넣지 마", "공부 넣지 마"라고 한 날이나 시간은 그대로 지켜.
+3. 메모의 최우선 항목을 먼저 배치하고, 남는 시간에만 다른 과목을 넣어.
+4. 메모가 빼라고 한 것(예: 플래시카드)은 넣지 마.
+5. JSON을 내기 전에 위 규칙을 하나씩 다시 확인하고, 코칭에서도 메모 일정을 언급해.
 
 `;
 }
@@ -611,15 +650,15 @@ async function requestCoaching(dk) {
     ydText += `\n- 총 공부시간: ${fmtMin(ydLog.summary.total_study_min)}`;
   }
 
-  const memoSec = claudeMemoSection(await loadClaudeMemo());
+  const memoSec = claudeMemoSection(await loadClaudeMemo(), +parts[0], +parts[1], +parts[2]);
   const prompt = `당신은 한국 법학대학원생의 개인 학습코치이자 따뜻한 멘토입니다.
 마치 오랜 친구에게 편지를 쓰듯, 다정하고 친밀한 말투(반말)로 이야기해주세요.
 
 ## 학생 정보
 - 법학대학원생, 2028년 1월 3일 변호사시험 준비 중
-- 과목: 특별형법, 형사소송법, 행정법총론, 민사소송법, 상법
+- 과목: 특별형법, 형사소송법, 행정법총론, 민사소송법, 상법 (Claude 메모에 다른 우선순위가 있으면 메모가 우선)
 
-${memoSec}## ${parts[0]}년 ${parts[1]}월 ${parts[2]}일 (${dayLabel}요일)
+## ${parts[0]}년 ${parts[1]}월 ${parts[2]}일 (${dayLabel}요일)
 - 수업: ${classRanges || '없음'} (${classHours}시간)
 
 ## 어제 공부 기록
@@ -629,7 +668,7 @@ ${ydText}
 ${taskList}
 총 ${totalTaskHours}시간
 
-## 요청
+${memoSec}## 요청
 **먼저** 추천 시간표를 JSON으로 출력 (\`\`\`json ... \`\`\` 블록):
 \`\`\`json
 {"schedule":[{"start":"08:00","end":"10:00","subject":"과목명","type":"study"},{"start":"10:00","end":"10:15","subject":"휴식","type":"break"}]}
@@ -704,6 +743,7 @@ async function autoGenerateNextDayPlan(todayDk) {
   }
 
   // 다음날 할 일이 있으면 반영, 없으면 오늘 과목 기반으로 생성
+  const memo = await loadClaudeMemo();
   const nextTodo = getTodoItems(nextDk);
   let taskSection = '';
   if (nextTodo.length > 0 && nextTodo.some(i => i.name.trim())) {
@@ -713,18 +753,18 @@ async function autoGenerateNextDayPlan(todayDk) {
     taskSection = `## 내일 할 일 (직접 입력)\n${taskList}\n총 ${totalH}시간`;
   } else {
     const studySubs = todayLog?.summary?.subjects?.filter(s=>s.is_study)?.map(s=>s.name) || [];
-    taskSection = `## 내일 할 일\n학생이 직접 입력하지 않았으므로, 오늘 공부한 과목(${studySubs.join(', ')||'미입력'})과 시험 과목(특별형법, 형사소송법, 행정법총론, 민사소송법, 상법)을 고려해서 적절히 배분해줘. 총 8시간 목표.`;
+    taskSection = `## 내일 할 일\n학생이 직접 입력하지 않았으므로, 오늘 공부한 과목(${studySubs.join(', ')||'미입력'})과 시험 과목(특별형법, 형사소송법, 행정법총론, 민사소송법, 상법)을 고려해서 적절히 배분해줘. ${memo ? '단, 아래 Claude 메모의 일정과 우선순위를 먼저 따르고, 공부시간은 메모 일정을 뺀 남는 시간에서 정해.' : '총 8시간 목표.'}`;
   }
 
-  const memoSec = claudeMemoSection(await loadClaudeMemo());
+  const memoSec = claudeMemoSection(memo, tomorrow.getFullYear(), tomorrow.getMonth()+1, tomorrow.getDate());
   const prompt = `당신은 한국 법학대학원생의 개인 학습코치이자 따뜻한 멘토입니다.
 마치 오랜 친구에게 편지를 쓰듯, 다정하고 친밀한 말투(반말)로 이야기해주세요.
 
 ## 학생 정보
 - 법학대학원생, 2028년 1월 3일 변호사시험 준비 중
-- 과목: 특별형법, 형사소송법, 행정법총론, 민사소송법, 상법
+- 과목: 특별형법, 형사소송법, 행정법총론, 민사소송법, 상법 (Claude 메모에 다른 우선순위가 있으면 메모가 우선)
 
-${memoSec}## 내일: ${tomorrow.getFullYear()}년 ${tomorrow.getMonth()+1}월 ${tomorrow.getDate()}일 (${dayLabel}요일)
+## 내일: ${tomorrow.getFullYear()}년 ${tomorrow.getMonth()+1}월 ${tomorrow.getDate()}일 (${dayLabel}요일)
 - 수업: ${classRanges || '없음'} (${classHours}시간)
 
 ## 오늘 공부 기록
@@ -732,7 +772,7 @@ ${todayText}
 
 ${taskSection}
 
-## 요청
+${memoSec}## 요청
 **먼저** 내일 추천 시간표를 JSON으로 출력 (\`\`\`json ... \`\`\` 블록):
 \`\`\`json
 {"schedule":[{"start":"08:00","end":"10:00","subject":"과목명","type":"study"},{"start":"10:00","end":"10:15","subject":"휴식","type":"break"}]}
