@@ -345,7 +345,7 @@ function isClassTime(day, t) { return (getClassSchedule()[day]||[]).some(([s,e])
 function defaultState() {
   return { weeklyNotes:{}, dailyTimeline:{}, dailyTasks:{}, dailyMeals:{},
     dailyExercise:{}, dailyPersonal:{}, dailyTodoItems:{}, dailyCoaching:{},
-    classSchedule:{}, dailyStudyLog:{}, dailyAIPlan:{}, dailyHoliday:{} };
+    classSchedule:{}, dailyStudyLog:{}, dailyAIPlan:{}, dailyHoliday:{}, dailySleep:{} };
 }
 let state = defaultState();
 let currentView = "record";
@@ -649,6 +649,7 @@ async function requestCoaching(dk) {
     ydText = ydLog.summary.subjects.filter(s=>s.is_study).map(s=>`- ${s.name}: ${fmtMin(s.total_min)}`).join('\n');
     ydText += `\n- 총 공부시간: ${fmtMin(ydLog.summary.total_study_min)}`;
   }
+  ydText += sleepPromptText(ydK);
 
   const memoSec = claudeMemoSection(await loadClaudeMemo(), +parts[0], +parts[1], +parts[2]);
   const prompt = `당신은 한국 법학대학원생의 개인 학습코치이자 따뜻한 멘토입니다.
@@ -680,7 +681,7 @@ type: study/break/meal/class/exercise
 1. 📊 워크로드 체크
 2. 💡 학습 팁 1~2가지
 3. 🧘 마음 다스리기 (짧은 명상법/심리기법/루틴 중 하나, 매번 다르게)
-${ydLog?.summary ? '4. 📈 어제 분석' : ''}
+${ydLog?.summary ? '4. 📈 어제 분석 (기상·취침 기록이 있으면 늦은 기상과 공부 전후 빈 시간도 숫자로 짚어줘)' : ''}
 다정하게, "~야", "~거든", "~해봐" 말투로.`;
 
   try {
@@ -712,6 +713,61 @@ ${ydLog?.summary ? '4. 📈 어제 분석' : ''}
   } finally {
     btn.disabled = false; btn.classList.remove('loading'); btn.innerHTML = '🤖 AI 코칭 받기';
   }
+}
+
+// ═══ 기상·취침 기록 ═══
+const SLEEP_TARGET = { wake: '08:00', bed: '00:00' }; // 목표: 8시 기상, 자정 취침
+// 'HH:MM' → 그날 기준 분. 새벽 5시 전은 다음날로 봐서 24시간을 더해.
+function dayMin(t) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(t||'').trim());
+  if (!m) return null;
+  const v = (+m[1]) * 60 + (+m[2]);
+  return v < 5*60 ? v + 1440 : v;
+}
+function sleepStats(dk) {
+  const sl = (state.dailySleep||{})[dk] || {};
+  const log = (state.dailyStudyLog||{})[dk];
+  const study = (log?.sessions||[]).filter(x => x.is_study);
+  const starts = study.map(x => dayMin(x.start)).filter(v => v != null);
+  const ends = study.map(x => dayMin(x.end)).filter(v => v != null);
+  const wake = dayMin(sl.wake), bed = dayMin(sl.bed);
+  const first = starts.length ? Math.min(...starts) : null;
+  const last = ends.length ? Math.max(...ends) : null;
+  const r = { wake: sl.wake || '', bed: sl.bed || '' };
+  if (wake != null) r.wakeLate = wake - dayMin(SLEEP_TARGET.wake);
+  if (bed != null) r.bedLate = bed - (dayMin(SLEEP_TARGET.bed) ?? 1440);
+  if (wake != null && first != null) r.wakeToStudy = first - wake;
+  if (bed != null && last != null) r.studyToBed = bed - last;
+  return r;
+}
+function lateText(m) { return m > 0 ? `목표보다 ${fmtMin(m)} 늦음` : (m < 0 ? `목표보다 ${fmtMin(-m)} 이름` : '목표대로'); }
+function sleepPromptText(dk) {
+  const r = sleepStats(dk);
+  const lines = [];
+  if (r.wake) lines.push(`- 기상: ${r.wake} (${lateText(r.wakeLate)}, 목표 ${SLEEP_TARGET.wake})`);
+  if (r.wakeToStudy != null) lines.push(`- 기상→첫 공부 시작: ${fmtMin(Math.max(0, r.wakeToStudy))}`);
+  if (r.studyToBed != null) lines.push(`- 마지막 공부 끝→취침: ${fmtMin(Math.max(0, r.studyToBed))}`);
+  if (r.bed) lines.push(`- 취침: ${r.bed} (${lateText(r.bedLate)}, 목표 ${SLEEP_TARGET.bed})`);
+  return lines.length ? '\n' + lines.join('\n') : '';
+}
+function setSleep(dk, key, val) {
+  if (!state.dailySleep) state.dailySleep = {};
+  if (!state.dailySleep[dk]) state.dailySleep[dk] = {};
+  if (val) state.dailySleep[dk][key] = val; else delete state.dailySleep[dk][key];
+  if (!Object.keys(state.dailySleep[dk]).length) delete state.dailySleep[dk];
+  debouncedSave();
+  const box = document.getElementById('sleep-stats');
+  if (box) box.innerHTML = sleepStatsHtml(dk);
+}
+function sleepStatsHtml(dk) {
+  const r = sleepStats(dk);
+  const row = (label, val, warn) => `<div style="display:flex;justify-content:space-between;font-size:11px;padding:2px 0"><span style="color:#7a6458">${label}</span><span style="color:${warn?'#a05040':'#4a8a60'};font-weight:600">${val}</span></div>`;
+  let h = '';
+  if (r.wake) h += row('⏰ 기상', `${r.wake} · ${lateText(r.wakeLate)}`, r.wakeLate > 0);
+  if (r.wakeToStudy != null) h += row('☕ 기상→첫 공부', fmtMin(Math.max(0, r.wakeToStudy)), r.wakeToStudy > 60);
+  if (r.studyToBed != null) h += row('📕 마지막 공부→취침', fmtMin(Math.max(0, r.studyToBed)), r.studyToBed > 60);
+  if (r.bed) h += row('🌙 취침', `${r.bed} · ${lateText(r.bedLate)}`, r.bedLate > 0);
+  return h;
 }
 
 // ═══ 휴일 체크 (캡쳐 없이 공부 안 한 날로 기록) ═══
@@ -750,6 +806,7 @@ async function autoGenerateNextDayPlan(todayDk) {
     todayText = todayLog.summary.subjects.filter(s=>s.is_study).map(s=>`- ${s.name}: ${fmtMin(s.total_min)}`).join('\n');
     todayText += `\n- 총 공부시간: ${fmtMin(todayLog.summary.total_study_min)}`;
   }
+  todayText += sleepPromptText(todayDk);
 
   // 다음날 할 일이 있으면 반영, 없으면 오늘 과목 기반으로 생성
   const memo = await loadClaudeMemo();
@@ -790,7 +847,7 @@ type: study/break/meal/class/exercise
 수업(${classRanges||'없음'}) 겹치지 않게, 난이도 높은것 오전에, 2시간 후 15분 휴식, 점심/저녁 시간 포함
 
 **그 다음** 코칭:
-1. 📊 오늘 공부 분석 + 내일 워크로드
+1. 📊 오늘 공부 분석 + 내일 워크로드 (기상·취침 기록이 있으면 늦은 기상, 기상→첫 공부, 마지막 공부→취침 간격이 1시간 넘게 길었는지도 숫자로 짚어줘)
 2. 💡 학습 팁 1~2가지
 3. 🧘 마음 다스리기 (짧은 명상법/심리기법/루틴 중 하나, 매번 다르게)
 다정하게, "~야", "~거든", "~해봐" 말투로.`;
@@ -948,6 +1005,15 @@ function renderRecord() {
         <input type="checkbox" ${holiday?'checked':''} onchange="toggleHoliday('${dk}',this.checked)">
         🌴 휴일 <span style="font-size:10px;color:#b5a89e">(공부 안 한 날 · 캡쳐 없이 내일 계획 만들기)</span>
       </label>
+      <div style="display:flex;gap:10px;margin:0 0 6px">
+        <label style="flex:1;font-size:11px;color:#7a6458">⏰ 기상
+          <input type="time" value="${escHtml(((state.dailySleep||{})[dk]||{}).wake||'')}" onchange="setSleep('${dk}','wake',this.value)"
+            style="width:100%;margin-top:3px;padding:6px;border:1px solid #e0d6cf;border-radius:8px;font-size:13px;box-sizing:border-box"></label>
+        <label style="flex:1;font-size:11px;color:#7a6458">🌙 취침 <span style="font-size:9px;color:#b5a89e">(다음날 새벽도 그대로)</span>
+          <input type="time" value="${escHtml(((state.dailySleep||{})[dk]||{}).bed||'')}" onchange="setSleep('${dk}','bed',this.value)"
+            style="width:100%;margin-top:3px;padding:6px;border:1px solid #e0d6cf;border-radius:8px;font-size:13px;box-sizing:border-box"></label>
+      </div>
+      <div id="sleep-stats" style="margin:0 0 10px">${sleepStatsHtml(dk)}</div>
       <div class="upload-area"
         onclick="document.getElementById('ypt-file-input').click()"
         ondragover="event.preventDefault();this.classList.add('dragging')"
