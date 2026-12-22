@@ -603,8 +603,10 @@ function memoLinesForDate(memo, y, m, d) {
   for (const raw of memo.split('\n')) {
     const line = raw.trim();
     if (!line) continue;
-    const toks = [...line.matchAll(/(^|[^\d])(\d{1,2})\/(\d{1,2})(?!\d)/g)]
-      .map(t => [+t[2], +t[3]]).filter(([mm,dd]) => mm>=1 && mm<=12 && dd>=1 && dd<=31);
+    // 날짜 표기: 12/23, 2026-12-23, 12월 23일 (나온 순서대로)
+    const toks = [...line.matchAll(/(?:(\d{4})-(\d{1,2})-(\d{1,2}))|(?:(^|[^\d])(\d{1,2})\/(\d{1,2})(?!\d))|(?:(\d{1,2})월\s*(\d{1,2})일)/g)]
+      .map(t => t[1] ? [+t[2], +t[3]] : t[5] ? [+t[5], +t[6]] : [+t[7], +t[8]])
+      .filter(([mm,dd]) => mm>=1 && mm<=12 && dd>=1 && dd<=31);
     if (!toks.length) continue;
     let hit = toks.some(([mm,dd]) => mm===m && dd===d);
     if (!hit && toks.length >= 2 && line.includes('~')) {
@@ -747,7 +749,7 @@ ${ydLog?.summary ? '4. 📈 어제 분석 (기상·취침 기록이 있으면 �
 const YPT_SUBJECT_MAP = [
   ['민소법', ['민소', '민사소송']],
   ['민법 객관식', ['선택형', '객관식']],
-  ['민법 사례형', ['민법']],
+  ['민법 사례형', ['기본강의', '윤동환', '사례연습', '민법']],
   ['공법', ['행정법', '헌법', '공법']],
   ['형법', ['형법', '반반', '작사기', '작은변사기']],
 ];
@@ -768,7 +770,7 @@ function toYptSubject(subject) {
 function yptSubjectRule() {
   const known = yptKnownSubjects();
   const mapText = YPT_SUBJECT_MAP.map(([n, k]) => `${k.join('·')} → "${n}"`).join(', ');
-  return `공부(type "study") 칸의 subject는 반드시 열품타 과목명 중 하나를 글자 그대로 써: ${known.map(n => `"${n}"`).join(', ')}. 묶는 규칙: ${mapText}. 강의명·범위·문제 수 같은 구체 내용은 subject가 아니라 "detail"에 써. 인강·강의 듣기도 공부라서 type은 "study"야. "class"는 시험·약속·학교 수업에만 써.`;
+  return `공부(type "study") 칸의 subject는 반드시 열품타 과목명 중 하나를 글자 그대로 써: ${known.map(n => `"${n}"`).join(', ')}. 묶는 규칙: ${mapText}. 강의명·범위·문제 수 같은 구체 내용은 subject가 아니라 "detail"에 써. 민법 기본강의(인강) 듣기는 "민법 객관식"이 아니라 "민법 사례형"이야. 인강·강의 듣기도 공부라서 type은 "study"야. "class"는 시험·약속·학교 수업에만 써.`;
 }
 
 // ═══ 기상·취침 기록 ═══
@@ -1005,7 +1007,10 @@ function renderComparison(dk) {
     if (s.type !== 'study' && !lecture) return;
     const [sh,sm] = s.start.split(':').map(Number);
     const [eh,em] = s.end.split(':').map(Number);
-    const key = toYptSubject(s.subject);
+    // AI가 과목 칸을 잘못 골라도 detail(강의명·문제 종류)로 다시 묶어
+    const known = yptKnownSubjects();
+    const fromDetail = s.detail ? toYptSubject(s.detail) : '';
+    const key = known.includes(fromDetail) ? fromDetail : toYptSubject(s.subject);
     planned[key] = (planned[key]||0) + (eh*60+em) - (sh*60+sm);
   });
   log.summary.subjects.filter(s=>s.is_study).forEach(s => { actual[s.name] = s.total_min; });
