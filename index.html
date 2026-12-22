@@ -466,6 +466,41 @@ function getSubjectColor(subject, isStudy) {
 }
 
 // ═══ 열품타 Parsing ═══
+// ═══ 열품타 캡처 답 읽기 ═══
+function parseYPTJson(text) {
+  let t = String(text||'');
+  const fence = t.match(/```(?:json)?\s*([\s\S]*?)```/);
+  if (fence) t = fence[1];
+  const a = t.indexOf('{'), b = t.lastIndexOf('}');
+  if (a < 0 || b <= a) throw new Error('JSON 없음');
+  const obj = JSON.parse(t.slice(a, b + 1));
+  if (Array.isArray(obj)) return { sessions: obj };
+  return obj;
+}
+function hmToMin(t) { const m = /^(\d{1,2}):(\d{2})$/.exec(String(t||'').trim()); return m ? (+m[1])*60 + (+m[2]) : null; }
+function minToHm(v) { v = ((v % 1440) + 1440) % 1440; return `${String(Math.floor(v/60)).padStart(2,'0')}:${String(v%60).padStart(2,'0')}`; }
+function cleanYPTSessions(list) {
+  return (Array.isArray(list) ? list : []).map(x => {
+    const subject = String(x?.subject || '').trim();
+    const st = hmToMin(x?.start); let en = hmToMin(x?.end);
+    let dur = Number(x?.duration_min);
+    if (!Number.isFinite(dur) || dur < 0) dur = (st != null && en != null) ? ((en - st + 1440) % 1440) : 0;
+    if (en == null && st != null) en = st + dur;
+    return { subject, duration_min: Math.round(dur), start: st != null ? minToHm(st) : '', end: en != null ? minToHm(en) : '', is_study: x?.is_study !== false };
+  }).filter(x => x.subject && x.start && x.duration_min > 0);
+}
+function summarizeYPT(all) {
+  const map = {}; let ts=0, tr=0, tm=0;
+  all.forEach(s => {
+    if (!map[s.subject]) map[s.subject] = { name:s.subject, total_min:0, sessions_count:0, is_study:s.is_study };
+    map[s.subject].total_min += s.duration_min; map[s.subject].sessions_count++;
+    if (s.is_study) ts += s.duration_min;
+    else if (s.subject.includes('식사')||s.subject.includes('밥')) tm += s.duration_min;
+    else tr += s.duration_min;
+  });
+  return { subjects: Object.values(map), total_study_min:ts, total_rest_min:tr, total_meal_min:tm };
+}
+
 async function handleYPTUpload(dk, file) {
   if (!apiKey) { alert('⚙️ 설정에서 API 키를 먼저 입력해주세요!'); return; }
   if (!file || !file.type.startsWith('image/')) { alert('이미지 파일을 선택해주세요!'); return; }
@@ -481,15 +516,16 @@ async function handleYPTUpload(dk, file) {
       method: 'POST',
       headers: { 'Content-Type':'application/json', 'x-api-key':apiKey, 'anthropic-version':'2023-06-01', 'anthropic-dangerous-direct-browser-access':'true' },
       body: JSON.stringify({
-        model: 'claude-haiku-5-5', max_tokens: 2048, thinking: { type: 'disabled' },
+        model: 'claude-haiku-5-5', max_tokens: 8000, thinking: { type: 'disabled' },
         messages: [{ role:'user', content: [
           { type:'image', source: { type:'base64', media_type: file.type||'image/png', data: base64 } },
           { type:'text', text: `이 이미지는 "열품타" 앱의 타임라인 스크린샷입니다.
 각 블록에서 과목명, 소요시간(분), 시작~종료 시간을 추출해주세요.
 - "#" 붙은 항목은 비공부(is_study:false)
-- 같은 과목 여러 번이면 summary에서 합산
-반드시 아래 JSON만 출력:
-{"sessions":[{"subject":"과목명","duration_min":숫자,"start":"HH:MM","end":"HH:MM","is_study":true}],"summary":{"subjects":[{"name":"과목명","total_min":합계,"sessions_count":수,"is_study":true}],"total_study_min":숫자,"total_rest_min":숫자,"total_meal_min":숫자}}` }
+- 화면에 보이는 블록만, 위에서부터 순서대로
+- 끝 시간이 안 보이면 시작 시간+소요시간으로 계산해서 넣어
+설명 없이 아래 JSON만 출력 (summary는 쓰지 마):
+{"sessions":[{"subject":"과목명","duration_min":숫자,"start":"HH:MM","end":"HH:MM","is_study":true}]}` }
         ]}]
       })
     });
@@ -500,27 +536,19 @@ async function handleYPTUpload(dk, file) {
     for (const block of (data.content||[])) { if (block.type === 'text') { text = block.text; break; } }
     if (!text) throw new Error('응답 없음');
 
-    let jsonStr = text;
-    const jm = text.match(/```(?:json)?\s*([\s\S]*?)```/);
-    if (jm) jsonStr = jm[1];
-    const parsed = JSON.parse(jsonStr.trim());
+    if (data.stop_reason === 'max_tokens') throw new Error('캡처가 길어서 AI 답이 중간에 잘렸어. 캡처를 두 장으로 나눠서 올려줘.');
+    let parsed;
+    try { parsed = parseYPTJson(text); }
+    catch (pe) { throw new Error(`AI 답을 읽지 못했어. 같은 캡처를 한 번 더 올려 봐. (답 앞부분: ${text.slice(0, 80)})`); }
+    const fresh = cleanYPTSessions(parsed.sessions);
+    if (!fresh.length) throw new Error('캡처에서 공부 블록을 찾지 못했어. 열품타 타임라인 화면인지 확인해 줘.');
 
-    // Merge with existing
+    // 이미 올린 기록과 합치기 (같은 과목·시작·끝은 한 번만)
     const existing = (state.dailyStudyLog||{})[dk];
-    if (existing?.sessions) {
-      const all = [...existing.sessions, ...parsed.sessions];
-      const map = {};
-      let ts=0, tr=0, tm=0;
-      all.forEach(s => {
-        if (!map[s.subject]) map[s.subject] = { name:s.subject, total_min:0, sessions_count:0, is_study:s.is_study };
-        map[s.subject].total_min += s.duration_min; map[s.subject].sessions_count++;
-        if (s.is_study) ts += s.duration_min;
-        else if (s.subject.includes('식사')||s.subject.includes('밥')) tm += s.duration_min;
-        else tr += s.duration_min;
-      });
-      parsed.sessions = all;
-      parsed.summary = { subjects: Object.values(map), total_study_min:ts, total_rest_min:tr, total_meal_min:tm };
-    }
+    const all = [...(existing?.sessions||[])];
+    const seen = new Set(all.map(x => `${x.subject}|${x.start}|${x.end}`));
+    fresh.forEach(x => { const k = `${x.subject}|${x.start}|${x.end}`; if (!seen.has(k)) { seen.add(k); all.push(x); } });
+    parsed = { sessions: all, summary: summarizeYPT(all) };
 
     if (!state.dailyStudyLog) state.dailyStudyLog = {};
     state.dailyStudyLog[dk] = { sessions: parsed.sessions, summary: parsed.summary, timestamp: new Date().toISOString() };
