@@ -672,9 +672,10 @@ ${taskList}
 ${memoSec}## 요청
 **먼저** 추천 시간표를 JSON으로 출력 (\`\`\`json ... \`\`\` 블록):
 \`\`\`json
-{"schedule":[{"start":"08:00","end":"10:00","subject":"과목명","type":"study"},{"start":"10:00","end":"10:15","subject":"휴식","type":"break"}]}
+{"schedule":[{"start":"08:00","end":"10:00","subject":"열품타 과목명","detail":"구체 내용","type":"study"},{"start":"10:00","end":"10:15","subject":"휴식","type":"break"}]}
 \`\`\`
 type: study/break/meal/class/exercise
+${yptSubjectRule()}
 수업(${classRanges||'없음'}) 겹치지 않게, 난이도 높은것 오전에, 2시간 후 15분 휴식
 
 **그 다음** 코칭:
@@ -713,6 +714,35 @@ ${ydLog?.summary ? '4. 📈 어제 분석 (기상·취침 기록이 있으면 �
   } finally {
     btn.disabled = false; btn.classList.remove('loading'); btn.innerHTML = '🤖 AI 코칭 받기';
   }
+}
+
+// ═══ 열품타 과목명 맞추기 (계획 vs 실제 비교용) ═══
+// 계획의 과목을 열품타 과목명으로 묶는 규칙. 위에서부터 먼저 맞는 걸 써.
+const YPT_SUBJECT_MAP = [
+  ['민소법', ['민소', '민사소송']],
+  ['민법 객관식', ['선택형', '객관식']],
+  ['민법 사례형', ['민법']],
+  ['공법', ['행정법', '헌법', '공법']],
+  ['형법', ['형법', '반반', '작사기', '작은변사기']],
+];
+function yptKnownSubjects() {
+  const set = new Set(YPT_SUBJECT_MAP.map(m => m[0]));
+  Object.values(state.dailyStudyLog||{}).forEach(l =>
+    (l?.summary?.subjects||[]).filter(x => x.is_study && x.name).forEach(x => set.add(x.name)));
+  return [...set];
+}
+function toYptSubject(subject) {
+  const sub = String(subject||'').trim();
+  const known = yptKnownSubjects();
+  if (known.includes(sub)) return sub;
+  for (const [name, keys] of YPT_SUBJECT_MAP) if (keys.some(k => sub.includes(k))) return name;
+  const hit = known.find(n => sub.includes(n));
+  return hit || sub;
+}
+function yptSubjectRule() {
+  const known = yptKnownSubjects();
+  const mapText = YPT_SUBJECT_MAP.map(([n, k]) => `${k.join('·')} → "${n}"`).join(', ');
+  return `공부(type "study") 칸의 subject는 반드시 열품타 과목명 중 하나를 글자 그대로 써: ${known.map(n => `"${n}"`).join(', ')}. 묶는 규칙: ${mapText}. 강의명·범위·문제 수 같은 구체 내용은 subject가 아니라 "detail"에 써. 인강·강의 듣기도 공부라서 type은 "study"야. "class"는 시험·약속·학교 수업에만 써.`;
 }
 
 // ═══ 기상·취침 기록 ═══
@@ -841,9 +871,10 @@ ${taskSection}
 ${memoSec}## 요청
 **먼저** 내일 추천 시간표를 JSON으로 출력 (\`\`\`json ... \`\`\` 블록):
 \`\`\`json
-{"schedule":[{"start":"08:00","end":"10:00","subject":"과목명","type":"study"},{"start":"10:00","end":"10:15","subject":"휴식","type":"break"}]}
+{"schedule":[{"start":"08:00","end":"10:00","subject":"열품타 과목명","detail":"구체 내용","type":"study"},{"start":"10:00","end":"10:15","subject":"휴식","type":"break"}]}
 \`\`\`
 type: study/break/meal/class/exercise
+${yptSubjectRule()}
 수업(${classRanges||'없음'}) 겹치지 않게, 난이도 높은것 오전에, 2시간 후 15분 휴식, 점심/저녁 시간 포함
 
 **그 다음** 코칭:
@@ -917,6 +948,7 @@ function renderAIPlanTimetable(schedule) {
       <div class="vt-time">${escHtml(s.start)}</div>
       <div class="vt-info">
         <div class="vt-subject" style="color:${c.text}">${icons[s.type]||'📋'} ${escHtml(s.subject)}</div>
+        ${s.detail ? `<div class="vt-duration" style="font-weight:600">${escHtml(s.detail)}</div>` : ''}
         <div class="vt-duration">${fmtMin(dur)} (${escHtml(s.start)}~${escHtml(s.end)})</div>
       </div>
     </div>`;
@@ -932,10 +964,13 @@ function renderComparison(dk) {
 
   const planned = {}, actual = {};
   plan.schedule.forEach(s => {
-    if (s.type !== 'study') return;
+    // 예전 계획은 인강·강의를 class로 넣은 적이 있어서 그것도 공부로 셈
+    const lecture = s.type === 'class' && /인강|강의/.test(s.subject||'');
+    if (s.type !== 'study' && !lecture) return;
     const [sh,sm] = s.start.split(':').map(Number);
     const [eh,em] = s.end.split(':').map(Number);
-    planned[s.subject] = (planned[s.subject]||0) + (eh*60+em) - (sh*60+sm);
+    const key = toYptSubject(s.subject);
+    planned[key] = (planned[key]||0) + (eh*60+em) - (sh*60+sm);
   });
   log.summary.subjects.filter(s=>s.is_study).forEach(s => { actual[s.name] = s.total_min; });
   const allSubs = [...new Set([...Object.keys(planned), ...Object.keys(actual)])];
