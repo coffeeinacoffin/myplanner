@@ -553,9 +553,7 @@ async function handleYPTUpload(dk, file) {
     if (!state.dailyStudyLog) state.dailyStudyLog = {};
     state.dailyStudyLog[dk] = { sessions: parsed.sessions, summary: parsed.summary, timestamp: new Date().toISOString() };
     debouncedSave(); renderCurrentView();
-
-    // 자동으로 다음날 AI 플랜 생성
-    autoGenerateNextDayPlan(dk);
+    // 내일 계획·코칭은 캡처를 다 올린 뒤 '업로드 끝' 버튼을 눌러야 만들어 (finishDayRecord)
   } catch(e) {
     console.error('YPT error:', e);
     resultDiv.innerHTML = `<div style="color:#a05040;font-size:12px;padding:10px;">❌ 파싱 실패: ${escHtml(e.message)}</div>`;
@@ -838,7 +836,17 @@ function toggleHoliday(dk, on) {
 }
 
 // ═══ Auto Generate Next Day Plan ═══
-async function autoGenerateNextDayPlan(todayDk) {
+// 그날 캡처를 다 올렸을 때 누르는 버튼
+function finishDayRecord(dk) {
+  const parts = dk.split('-');
+  const t = new Date(+parts[0], +parts[1]-1, +parts[2]+1);
+  const nextDk = dateKey(t.getFullYear(), t.getMonth(), t.getDate());
+  const exists = !!(state.dailyAIPlan||{})[nextDk]?.schedule;
+  if (exists && !confirm(`내일(${t.getMonth()+1}/${t.getDate()}) 계획이 이미 있어. 지금 기록으로 계획·코칭을 다시 만들까?`)) return;
+  autoGenerateNextDayPlan(dk, true);
+}
+
+async function autoGenerateNextDayPlan(todayDk, force = false) {
   if (!apiKey) return;
 
   // 다음날 dateKey 계산
@@ -847,7 +855,7 @@ async function autoGenerateNextDayPlan(todayDk) {
   const nextDk = dateKey(tomorrow.getFullYear(), tomorrow.getMonth(), tomorrow.getDate());
 
   // 이미 다음날 플랜이 있으면 스킵
-  if ((state.dailyAIPlan||{})[nextDk]?.schedule) return;
+  if (!force && (state.dailyAIPlan||{})[nextDk]?.schedule) return;
 
   const dow = tomorrow.getDay();
   const dayName = ["SUN","MON","TUE","WED","THU","FRI","SAT"][dow];
@@ -1102,6 +1110,11 @@ function renderRecord() {
     </div>
     <div style="margin-top:14px"><div style="font-size:12px;font-weight:700;color:#7a6458;margin-bottom:8px">⏰ 타임라인</div>
       ${renderVisualTimeline(log.sessions)}
+    </div>
+    <div style="margin-top:12px;text-align:center">
+      <div style="font-size:10px;color:#b5a89e;margin-bottom:6px">캡처가 더 있으면 이어서 올리고, 다 올렸으면 눌러 줘</div>
+      <button onclick="finishDayRecord('${dk}')"
+        style="border:none;border-radius:10px;padding:10px 14px;background:#5d4a42;color:#fff;font-size:12px;font-weight:700;cursor:pointer">✅ 업로드 끝 → 내일 계획·코칭 만들기</button>
     </div>
     <div style="text-align:right;margin-top:8px">
       <button onclick="if(confirm('이 날 공부기록을 초기화할까요?')){delete state.dailyStudyLog['${dk}'];debouncedSave();renderRecord();}"
